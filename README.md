@@ -180,7 +180,7 @@ Set the following inputs for the target region and deployment requirements. Defa
 | `enable_ssh` | Open the SSH port | `false` |
 | `ssh_access_cidrs` | SSH allowlist | `[]` |
 | `ecs_login_method` | `key_pair` or `password` | `key_pair` |
-| `ecs_password` | Initial root password, supplied only through `TF_VAR_ecs_password` | `null` (sensitive) |
+| `ecs_password` | Initial root password; keep empty in published files and fill locally before deployment | `null` (sensitive) |
 | `key_pair_name` | Existing ECS key pair in the target region | `null` |
 | `instance_type` | ECS instance type | `ecs.g4i.large` |
 | `instance_charge_type` | `PostPaid` or subscription `PrePaid` | `PostPaid` |
@@ -197,7 +197,7 @@ Subscription `Year` inputs are converted to months for the locked Provider, whic
 
 Set application and SSH allowlists before initial creation, preferably using the administrator's public IP with a `/32` mask. Do not open the application to all public addresses before registering the first administrator.
 
-For password login, supply the ECS password through `TF_VAR_ecs_password` in the execution environment, never template defaults or `terraform.tfvars`. Passwords enter Terraform plans and state; restrict access to these files. Configure model API keys after application deployment.
+For password login, fill `ecs_password` in the local `terraform.tfvars` before deployment and keep it empty in the public template. Passwords enter Terraform plans and state; restrict access to the populated file, plans, and state, and do not commit actual passwords. Configure model API keys after application deployment.
 
 #### 4.1.4 Verify Deployment
 
@@ -223,9 +223,11 @@ printf '\n'
 export VOLCENGINE_ACCESS_KEY VOLCENGINE_SECRET_KEY
 ```
 
-Run subsequent Terraform commands in the same terminal. Keep cloud credentials, model API keys, and ECS passwords out of `.tf` and `.tfvars`.
+Run subsequent Terraform commands in the same terminal. Keep cloud credentials and model API keys out of `.tf` and `.tfvars`, and do not commit populated ECS passwords.
 
 Edit the supplied `terraform.tfvars` directly, setting region, zone, image, access CIDRs, instance type, and disk type. The image ID and application allowlist are empty by default. Fill in the actual image ID and administrator public `/32` before deployment; otherwise Plan is blocked. SSH is disabled by default. All scenarios update existing values in this same file; avoid duplicate variable definitions.
+
+The supplied `terraform.tfvars` selects password login and includes `ecs_password = ""`. Fill the initial root password before running Terraform as described in the password scenario in 4.2.2.
 
 Run `terraform init` for initial deployment or provider changes. Ensure the terminal can reach the required provider installation sources.
 
@@ -238,6 +240,7 @@ Set or update these values in `terraform.tfvars`:
 ```hcl
 create_vpc       = true
 ecs_login_method = "key_pair"
+ecs_password     = null
 key_pair_name    = "YOUR_EXISTING_KEY_PAIR"
 enable_ssh       = true
 
@@ -256,7 +259,9 @@ unset TF_VAR_ecs_password
 
 Set `ecs_login_method = "password"`. For SSH, also set `enable_ssh = true` and restricted `ssh_access_cidrs`. The module sends only the password; an existing `key_pair_name` is not sent in password mode.
 
-Passwords must contain 8–30 allowed ASCII characters, at least three of uppercase, lowercase, digits, and special characters, and must not start with `/` or `$6$`. See `variables.tf` for the allowed characters. Read the initial root password without terminal echo:
+Fill `ecs_password` in the local `terraform.tfvars`. Passwords must contain 8–30 allowed ASCII characters, at least three of uppercase, lowercase, digits, and special characters, and must not start with `/` or `$6$`. See `variables.tf` for allowed characters. Empty passwords block Plan; published files must retain the empty placeholder.
+
+To use an environment variable instead, first remove the `ecs_password` assignment from `terraform.tfvars`, then read the password. File assignments, including empty strings, override environment variables:
 
 ```bash
 read -rsp 'ECS root password: ' TF_VAR_ecs_password
@@ -264,7 +269,7 @@ printf '\n'
 export TF_VAR_ecs_password
 ```
 
-Supply the same password for subsequent Plan/Apply operations in password mode. `sensitive` masks terminal output but does not remove passwords from saved plans or state. Run `unset TF_VAR_ecs_password` after the operation. ECS credentials and Open WebUI administrator accounts are separate.
+Supply the same password for subsequent Plan/Apply operations in password mode. `sensitive` masks terminal output but does not remove passwords from populated tfvars, saved plans, or state. When using environment variables, run `unset TF_VAR_ecs_password` after the operation. ECS credentials and Open WebUI administrator accounts are separate.
 
 **Scenario three: reuse an existing network.**
 
@@ -379,7 +384,7 @@ After completing backups, destroy resources with:
 )
 ```
 
-Remove `-auto-approve` for manual confirmation. In password mode, first inject the original password as in 4.2.2. For cloud deployments, destroy through the resource stack.
+Remove `-auto-approve` for manual confirmation. In password mode, first supply the original password as in 4.2.2. For cloud deployments, destroy through the resource stack.
 
 If a subnet or security group remains occupied by a reclaiming ENI, confirm detachment before retrying destruction. Check Terraform state and the cloud console to confirm resources created by this solution have been released. Reused external networks should remain.
 

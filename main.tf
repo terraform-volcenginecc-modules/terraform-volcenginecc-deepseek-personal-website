@@ -38,7 +38,7 @@ resource "time_sleep" "wait_for_network_cleanup" {
 
     precondition {
       condition     = var.ecs_login_method == "password" ? var.ecs_password != null : var.ecs_password == null
-      error_message = "Set TF_VAR_ecs_password for password mode; leave ecs_password unset for key_pair mode."
+      error_message = "Set ecs_password for password mode; leave ecs_password null or unset for key_pair mode."
     }
 
     precondition {

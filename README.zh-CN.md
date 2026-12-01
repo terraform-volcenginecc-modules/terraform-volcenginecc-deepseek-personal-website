@@ -180,7 +180,7 @@ python3 -m venv "$INSTALL_DIR/venv"
 | `enable_ssh` | 是否开放 SSH 端口 | `false` |
 | `ssh_access_cidrs` | SSH 访问白名单 | `[]` |
 | `ecs_login_method` | 登录方式：`key_pair` 或 `password` | `key_pair` |
-| `ecs_password` | 初始 root 密码，仅使用 `TF_VAR_ecs_password` 注入 | `null`（敏感） |
+| `ecs_password` | 初始 root 密码；发布文件留空，部署前在本地填写 | `null`（敏感） |
 | `key_pair_name` | 当前地域已有的 ECS 密钥对名称 | `null` |
 | `instance_type` | ECS 规格 | `ecs.g4i.large` |
 | `instance_charge_type` | `PostPaid` 按量或 `PrePaid` 包年包月 | `PostPaid` |
@@ -197,7 +197,7 @@ python3 -m venv "$INSTALL_DIR/venv"
 
 首次创建前设置应用和 SSH 访问白名单，建议使用管理员公网 IP 的 `/32` 网段。首次管理员注册完成前，不要将应用入口向所有公网地址开放。
 
-选择密码登录时，通过执行环境的 `TF_VAR_ecs_password` 提供 ECS 密码，不写入模板默认值或 `terraform.tfvars`。密码会进入 Terraform 的 Plan/State，应限制这些文件的访问权限。模型 API Key 在应用部署后配置。
+选择密码登录时，部署前在本地 `terraform.tfvars` 填写 `ecs_password`，公开模板中的密码保持为空。密码会进入 Terraform 的 Plan/State，应限制填写后的文件及 Plan/State 的访问权限，不提交实际密码。模型 API Key 在应用部署后配置。
 
 #### 4.1.4 部署验证
 
@@ -223,9 +223,11 @@ printf '\n'
 export VOLCENGINE_ACCESS_KEY VOLCENGINE_SECRET_KEY
 ```
 
-在同一终端中执行后续 Terraform 命令。不要将云凭证、模型 API Key 或 ECS 密码写入 `.tf` 或 `.tfvars`。
+在同一终端中执行后续 Terraform 命令。不要将云凭证或模型 API Key 写入 `.tf` 或 `.tfvars`，不要提交填写后的 ECS 密码。
 
 直接编辑随工程交付的 `terraform.tfvars`，填写地域、可用区、镜像、访问网段，并检查实例与磁盘规格。镜像 ID 和应用白名单默认留空，部署前必须填写实际镜像 ID 和管理员公网 `/32`，否则 Plan 会被阻断；SSH 默认关闭。所有场景均修改这一文件中的现有参数，避免重复定义同名变量。
+
+交付的 `terraform.tfvars` 选择密码登录，并预留 `ecs_password = ""`。执行 Terraform 前，按 4.2.2 的密码登录步骤填写初始 root 密码。
 
 首次部署或 Provider 依赖变化后执行 `terraform init`，确保终端可以访问所需的 Provider 安装源。
 
@@ -238,6 +240,7 @@ export VOLCENGINE_ACCESS_KEY VOLCENGINE_SECRET_KEY
 ```hcl
 create_vpc       = true
 ecs_login_method = "key_pair"
+ecs_password     = null
 key_pair_name    = "YOUR_EXISTING_KEY_PAIR"
 enable_ssh       = true
 
@@ -256,7 +259,9 @@ unset TF_VAR_ecs_password
 
 设置 `ecs_login_method = "password"`；需要 SSH 时设置 `enable_ssh = true` 和受限 `ssh_access_cidrs`。本模块只发送密码，已有 `key_pair_name` 在密码模式下不发送。
 
-密码要求 8–30 个允许的 ASCII 字符，至少包含大写、小写、数字、特殊字符中的三类，不能以 `/` 或 `$6$` 开头；具体允许字符见 `variables.tf`。安全读取初始 root 密码：
+在本地 `terraform.tfvars` 中填写 `ecs_password`。密码要求 8–30 个允许的 ASCII 字符，至少包含大写、小写、数字、特殊字符中的三类，不能以 `/` 或 `$6$` 开头；具体允许字符见 `variables.tf`。空密码会阻止 Plan，发布文件必须保留空占位值。
+
+如改用环境变量，先删除 `terraform.tfvars` 中的 `ecs_password` 赋值项，再读取密码；文件中的赋值（包括空字符串）会覆盖环境变量：
 
 ```bash
 read -rsp 'ECS root 登录密码: ' TF_VAR_ecs_password
@@ -264,7 +269,7 @@ printf '\n'
 export TF_VAR_ecs_password
 ```
 
-每次对密码模式环境执行 Plan/Apply，都应提供相同密码。`sensitive` 仅隐藏终端显示，不能从保存的 Plan/State 中移除密码。完成当前操作后执行 `unset TF_VAR_ecs_password`。ECS 登录凭据与 Open WebUI 管理员账号独立。
+每次对密码模式环境执行 Plan/Apply，都应提供相同密码。`sensitive` 仅隐藏终端显示，不能从填写后的 tfvars 或保存的 Plan/State 中移除密码。使用环境变量时，完成操作后执行 `unset TF_VAR_ecs_password`。ECS 登录凭据与 Open WebUI 管理员账号独立。
 
 **场景三：复用已有网络。**
 
@@ -379,7 +384,7 @@ terraform plan -input=false -detailed-exitcode
 )
 ```
 
-如需人工确认，去掉 `-auto-approve`。密码模式应先按 4.2.2 注入原密码。云上部署通过资源栈执行销毁。
+如需人工确认，去掉 `-auto-approve`。密码模式应先按 4.2.2 提供原密码。云上部署通过资源栈执行销毁。
 
 如果子网或安全组仍被回收中的网卡占用，确认网卡解绑后重新执行销毁。完成后检查 Terraform State 和云控制台，确认本方案创建的资源已释放；复用的外部网络应保留。
 

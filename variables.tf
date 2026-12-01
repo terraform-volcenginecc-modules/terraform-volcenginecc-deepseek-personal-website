@@ -144,7 +144,7 @@ variable "ecs_login_method" {
 }
 
 variable "ecs_password" {
-  description = "Initial ECS root password for password login. Supply via TF_VAR_ecs_password, never terraform.tfvars. Sensitive values still enter Terraform 1.5.7 Plan/State."
+  description = "Initial ECS root password for password login. Keep published terraform.tfvars password placeholders empty; fill locally or remove the assignment before using TF_VAR_ecs_password. Sensitive values still enter Terraform Plan/State."
   type        = string
   default     = null
   sensitive   = true
