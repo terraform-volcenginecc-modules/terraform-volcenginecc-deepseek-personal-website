@@ -1,0 +1,21 @@
+.terraform/
+.env
+.idea/
+.screenshots/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraform.tfstate.lock.info
+# terraform.tfvars contains reviewed non-sensitive deployment parameters.
+# Keep local overrides and diagnostic/acceptance artifacts out of the template.
+*.auto.tfvars
+*.auto.tfvars.json
+diagnostics/
+acceptance-results/
