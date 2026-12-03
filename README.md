@@ -1,6 +1,6 @@
 # Deploy a Personal AI Site with Open WebUI
 
-This template deploys an Open WebUI chat site on Volcengine for users who want a unified AI chat interface for themselves or a small team. It uses Terraform to create the required cloud resources and automatically install the site, with support for creating a new network or reusing an existing one. Once the site is ready, administrators can centrally configure connections to DeepSeek on Volcengine Ark or other model services compatible with the OpenAI API. Users can then switch models, start conversations, and view chat history in a single web interface without configuring their own connections.
+This template deploys an Open WebUI chat site on Volcengine for individuals or small teams. Terraform creates cloud resources and automatically installs the site using a new or existing network. Admins can centrally connect DeepSeek on Volcengine Ark or other OpenAI API-compatible model services. Users can switch models, start chats, and view chat history in one web interface without configuring their own connections.
 
 ## 1. Business Background
 
