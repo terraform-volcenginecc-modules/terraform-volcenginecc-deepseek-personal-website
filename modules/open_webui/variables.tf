@@ -56,7 +56,7 @@ variable "period_unit" {
 variable "ecs_login_method" {
   description = "ECS login credential: key_pair or password."
   type        = string
-  default     = "key_pair"
+  default     = "password"
   nullable    = false
 
   validation {

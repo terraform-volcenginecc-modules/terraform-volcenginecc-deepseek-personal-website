@@ -50,13 +50,8 @@ variable "site_access_cidrs" {
   type        = list(string)
 }
 
-variable "enable_ssh" {
-  description = "Whether SSH ingress is enabled."
-  type        = bool
-}
-
 variable "ssh_access_cidrs" {
-  description = "IPv4 CIDRs allowed to access SSH."
+  description = "额外的 SSH IPv4 来源；代码固定放行控制台私网来源 100.64.0.0/10。"
   type        = list(string)
 }
 

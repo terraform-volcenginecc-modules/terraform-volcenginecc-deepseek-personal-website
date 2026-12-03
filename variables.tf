@@ -111,14 +111,8 @@ variable "network_destroy_wait_seconds" {
   }
 }
 
-variable "enable_ssh" {
-  description = "Whether to allow SSH access. Cloud Assistant remains available when this is false."
-  type        = bool
-  default     = false
-}
-
 variable "ssh_access_cidrs" {
-  description = "IPv4 CIDRs allowed to access SSH when enable_ssh is true."
+  description = "SSH 固定开启，自动放行控制台私网来源 100.64.0.0/10；此参数用于添加额外的 IPv4 来源。"
   type        = list(string)
   default     = []
 
@@ -134,7 +128,7 @@ variable "ssh_access_cidrs" {
 variable "ecs_login_method" {
   description = "ECS login credential: key_pair or password. Linux uses only the key pair if both credentials are sent."
   type        = string
-  default     = "key_pair"
+  default     = "password"
   nullable    = false
 
   validation {
@@ -163,7 +157,7 @@ variable "ecs_password" {
 }
 
 variable "key_pair_name" {
-  description = "Existing ECS key pair name. Required when enable_ssh is true and ecs_login_method is key_pair; not sent in password mode."
+  description = "目标地域已有的 ECS 密钥对名称；密钥登录模式必填，密码模式不发送。"
   type        = string
   default     = null
 

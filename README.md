@@ -1,75 +1,81 @@
 # Deploy a Personal AI Site with Open WebUI
 
-This Terraform solution deploys Open WebUI on Volcengine, providing a chat website for individuals or small teams using OpenAI-compatible model APIs. External services perform inference; ECS runs the web application without a GPU or local model weights. Administrators can connect Volcengine Ark or other OpenAI-compatible model services and switch between configured models.
-
-[简体中文](README.zh-CN.md)
+This Terraform solution deploys an Open WebUI chat website on Volcengine ECS for individuals or small teams. Administrators can connect Ark or other OpenAI-compatible model services. Inference runs remotely, so ECS needs no GPU.
 
 ## 1. Business Background
 
-A personal AI site provides one place to manage model connections, user accounts, and chat history. Open WebUI supplies the interface, the cloud server runs the website, and external model services provide inference. These components can be selected independently.
+Open WebUI brings model connections, user accounts, and chat history into one website, addressing these problems:
 
-This solution supports personal AI assistants, small-team sharing, and conversations with multiple models:
-
-- **One interface**: use a browser to chat with configured models.
-- **Flexible connections**: start with OpenAI-compatible APIs supported by Open WebUI, without binding the site to one model vendor.
-- **Lightweight deployment**: run on CPU ECS with Python venv and systemd, without pulling Docker images.
-- **Persistent data**: keep accounts, connection settings, and chat history on the system volume across ECS reboots.
-- **Reproducible infrastructure**: create and destroy networking, security groups, ECS, and its public IP through Terraform.
-
-The site uses HTTP port `8080` by default. Limit security-group access to administrator or trusted-user CIDRs. HTTP does not encrypt login credentials or chat content; configure HTTPS for internet-facing use. Domains, certificates, reverse proxies, and high availability can be configured separately as needed.
+- **Scattered interfaces**: model services have separate interfaces; Open WebUI brings configured models into one chat interface.
+- **Repeated integration**: services use different URLs and credentials; administrators manage OpenAI-compatible connections centrally, and users switch models as needed.
+- **Deployment prerequisites**: this solution runs on CPU ECS with Python venv and systemd, without requiring a GPU or Docker image downloads.
+- **Data retention**: accounts, connection settings, and chat history stay on the system volume across ECS reboots.
+- **Environment reproducibility**: Terraform manages networking, security groups, ECS, and its public IP for creation and destruction.
 
 ## 2. Solution Overview
 
 Terraform creates a normal VPC and subnet or references an existing network, then creates a security group and an ECS instance with an EIP. ECS uses Ubuntu 24.04, installs Open WebUI in a Python virtual environment from the Volcengine PyPI mirror, and runs it through systemd.
 
-After deployment, the administrator creates the first Open WebUI account, disables open registration, and configures model Base URLs, API keys, and model IDs. Model API keys are entered only in the application administration interface, never in Terraform configuration, plans, state, bootstrap scripts, or deployment logs.
+After deployment, create the administrator, disable open registration, and enter the model service's Base URL, API key, and model ID. Configure model API keys only on the Open WebUI server.
 
 ```mermaid
 flowchart LR
-    User["Administrator / trusted user browser"]
-    Provider["External model service<br/>OpenAI-compatible API"]
-    EIP["ECS EIP"]
-    subgraph VPC["Normal VPC"]
-        SG["Security group<br/>Trusted CIDRs"]
+    User["Administrator / trusted user browser"]:::main
+    Provider["External model service<br/>HTTPS · OpenAI-compatible API"]:::main
+    EIP["ECS EIP<br/>Website default: HTTP 8080"]:::main
+    subgraph VPC["Normal VPC / subnet"]
+        SG["Security group<br/>Website sources / SSH"]:::main
         subgraph ECS["CPU ECS · Ubuntu 24.04"]
-            WebUI["Open WebUI<br/>Python venv + systemd"]
-            Data[("System volume<br/>Accounts, settings, chat history")]
+            WebUI["Open WebUI<br/>Python venv + systemd"]:::main
+            Data[("System volume<br/>Accounts, settings, chat history")]:::main
+            Setup["Post-deployment setup<br/>Create admin and disable signup<br/>Set model API key on the server"]:::note
         end
     end
-    User -->|"Restricted HTTP · default 8080"| EIP
+    User --> EIP
     EIP --> SG
     SG --> WebUI
-    WebUI -->|"HTTPS model requests"| Provider
+    WebUI --> Provider
     WebUI --> Data
+    WebUI -.- Setup
+
+    classDef main fill:#EAF4FF,stroke:#5B8FF9,stroke-width:1px,color:#1F2937
+    classDef note fill:#FFFDE7,stroke:#FBC02D,stroke-width:1px,color:#1F2937
+    style VPC fill:#F7FBFF,stroke:#A9C9F5,stroke-width:1px,color:#1F2937
+    style ECS fill:#F7FBFF,stroke:#A9C9F5,stroke-width:1px,color:#1F2937
+    linkStyle default stroke:#6B7280,stroke-width:1.5px,color:#1F2937
 ```
 
-Networking uses a normal VPC and ECS EIP: `support_ipv_4_gateway = false`. EIP provides public access. For reused networks, confirm the subnet's VPC, zone, and EIP internet connectivity.
+The ECS EIP provides public access, and the normal VPC uses `support_ipv_4_gateway = false`. The site defaults to HTTP `8080`; restrict access sources and configure HTTPS before public use, as described in Section 4.4.
 
-Chat uses remote model APIs. The Ollama interface and document vector retrieval are disabled by default, so local inference and embedding model downloads are unnecessary. Configure retrieval and local model services separately if needed.
+Ollama and document vector retrieval are disabled by default, so no local model downloads are needed.
 
-Costs primarily come from ECS, its system volume, EIP bandwidth or traffic, and external model API usage. Prices depend on region, specifications, billing method, and usage; consult each platform's current quotation. The current ECS configuration retains charges when stopped. Stopping the application or closing the website does not release infrastructure costs.
+Costs include ECS, its system volume, EIP, and model calls; consult platform pricing. The current configuration retains charges when stopped. Destroy resources to release them.
 
 ## 3. IaC Design
 
 ### 3.1 Resource Inventory
 
-| Terraform resource | Purpose | Creation and destruction |
+| Terraform Resource | Purpose | Creation and destruction |
 |---|---|---|
 | `volcenginecc_vpc_vpc` | Normal VPC | Managed only when `create_vpc = true` |
 | `volcenginecc_vpc_subnet` | ECS subnet | Managed only when `create_vpc = true` |
-| `volcenginecc_vpc_security_group` | Application access, optional SSH, and outbound rules | Always created |
-| `time_sleep.wait_for_network_cleanup` | Allow asynchronous ENI release after ECS deletion | No creation delay; default 120-second destroy delay, no cloud object |
+| `volcenginecc_vpc_security_group` | Application and always-enabled SSH ingress rules | Always created; outbound rules are not explicitly configured in code |
+| `time_sleep` (`wait_for_network_cleanup`) | Allow asynchronous ENI release after ECS deletion | No creation delay; default 120-second destroy delay, no cloud object |
 | `volcenginecc_ecs_instance` | CPU instance, system volume, primary ENI, EIP, bootstrap, and Cloud Assistant | Always created; EIP and system volume are released with the instance |
 
-An initial new-network plan contains **5 resources**; an existing-network plan contains **3 resources**. EIP, system volume, and primary ENI are nested within the ECS resource and do not add separate Terraform resources. Existing VPCs and subnets are referenced, never adopted or deleted.
+An initial new-network plan contains **5 resources** (4 cloud resources and 1 wait resource); an existing-network plan contains **3 resources** (2 cloud resources and 1 wait resource). EIP, system volume, and primary ENI are nested within the ECS resource and do not add separate Terraform resources. Existing VPCs and subnets are referenced, never adopted or deleted. This project has no data sources.
 
 ```mermaid
 flowchart LR
-    VPC["VPC"] --> Subnet["Subnet"] --> SG["Security group"]
-    SG --> Wait["time_sleep<br/>No creation delay"] --> ECS["ECS + EIP + system volume"]
+    VPC["VPC"]:::main --> Subnet["Subnet"]:::main --> SG["Security group"]:::main
+    SG --> Wait["time_sleep<br/>No creation delay<br/>Default destroy delay: 120 seconds"]:::note --> ECS["ECS + EIP + system volume"]:::main
+
+    classDef main fill:#EAF4FF,stroke:#5B8FF9,stroke-width:1px,color:#1F2937
+    classDef note fill:#FFFDE7,stroke:#FBC02D,stroke-width:1px,color:#1F2937
+    linkStyle default stroke:#6B7280,stroke-width:1.5px,color:#1F2937
 ```
 
-Creation follows VPC → subnet → security group → wait resource → ECS with Terraform's default concurrency. Destruction reverses this order, waiting 120 seconds after ECS deletion before removing the security group and network. A fixed delay reduces ENI cleanup conflicts but does not guarantee completion; inspect cloud status before continuing a failed destroy.
+Creation follows the diagram using Terraform's default concurrency. Destruction removes ECS first, waits 120 seconds by default for ENI release, then removes the security group and network. If resources remain occupied, inspect cloud status before continuing destruction.
 
 Open WebUI accounts, model connections, and model service resources are not managed by Terraform.
 
@@ -77,6 +83,19 @@ Open WebUI accounts, model connections, and model service resources are not mana
 
 ```text
 .
+├── modules/
+│   ├── network/
+│   │   ├── main.tf
+│   │   ├── variables.tf
+│   │   ├── outputs.tf
+│   │   └── versions.tf
+│   └── open_webui/
+│       ├── main.tf
+│       ├── variables.tf
+│       ├── outputs.tf
+│       ├── versions.tf
+│       └── templates/
+│           └── bootstrap.sh.tftpl
 ├── README.md
 ├── README.zh-CN.md
 ├── LICENSE
@@ -87,22 +106,20 @@ Open WebUI accounts, model connections, and model service resources are not mana
 ├── providers.tf
 ├── versions.tf
 ├── locals.tf
-├── .terraform.lock.hcl
 ├── terraform.tfvars
-├── modules/
-│   ├── network/
-│   └── open_webui/
-│       └── templates/bootstrap.sh.tftpl
+├── ECS检查.sh
 └── scripts/
     ├── check.sh
     └── verify.sh
 ```
 
-Use `terraform.tfvars` for non-sensitive deployment inputs and environment variables for cloud credentials. The root module configures providers, and child modules declare dependencies. The cloud platform manages stack state; local deployments should use encrypted remote state isolated by environment.
+`modules/network` manages networking and security groups; `modules/open_webui` manages ECS and first-boot installation. The root module passes inputs and controls dependencies. Enter parameters in `terraform.tfvars`. Initialization generates `.terraform.lock.hcl`. The platform manages cloud stack state; local production deployments should use encrypted remote state isolated by environment.
+
+`scripts/check.sh` checks Terraform formatting, dependencies, and configuration and runs initialization. `scripts/verify.sh` checks public health and anonymous access. `ECS检查.sh` is a read-only status helper for execution on ECS; the deployment instructions below also provide commands you can copy directly.
 
 Terraform `>= 1.5.7` is required. Providers are pinned to `volcengine/volcenginecc = 0.0.77` and `hashicorp/time = 0.14.2`. Cross-variable constraints use `lifecycle.precondition` rules compatible with Terraform 1.5.7.
 
-### 3.3 Core Code Examples
+### 3.3 Key Code Examples
 
 These excerpts illustrate the existing implementation. Refer to the named files for complete code.
 
@@ -112,7 +129,7 @@ These excerpts illustrate the existing implementation. Refer to the named files 
 resource "time_sleep" "wait_for_network_cleanup" {
   depends_on       = [module.network]
   destroy_duration = "${var.network_destroy_wait_seconds}s"
-  # The full resource also checks SSH, login mode, and subscription inputs.
+  # The full resource also checks login mode and subscription inputs.
 }
 
 module "open_webui" {
@@ -122,30 +139,25 @@ module "open_webui" {
 }
 ```
 
-**Choose one ECS login credential (`modules/open_webui/main.tf`):**
-
-```hcl
-password = var.ecs_login_method == "password" ? var.ecs_password : null
-
-key_pair = var.ecs_login_method == "key_pair" && var.key_pair_name != null ? {
-  key_pair_name = var.key_pair_name
-} : null
-```
-
 **Online installation (`modules/open_webui/templates/bootstrap.sh.tftpl`):**
 
 ```bash
+INSTALL_DIR='/opt/open-webui'
 python3 -m venv "$INSTALL_DIR/venv"
 "$INSTALL_DIR/venv/bin/pip" install open-webui \
   -i https://mirrors.ivolces.com/pypi/simple/ \
   --trusted-host mirrors.ivolces.com
 ```
 
-Bootstrap also creates the unprivileged `openwebui` service account, generates `WEBUI_SECRET_KEY` on ECS, enables systemd startup, and checks `/health`. Application data lives in `/var/lib/open-webui`, configuration in `/etc/open-webui`, and initialization logs in `/var/log/open-webui-bootstrap.log`. Open WebUI is not version-pinned by the installation command; check the version actually installed.
+Bootstrap creates the `openwebui` service account and application secret, enables systemd startup, and checks `/health`. Data lives in `/var/lib/open-webui`, configuration in `/etc/open-webui`, and installation logs in `/var/log/open-webui-bootstrap.log`. The Open WebUI version depends on the installation result.
 
 ## 4. Usage
 
+This project supports cloud deployment through InfraManager or local deployment using the downloaded template. Cloud deployment is recommended: you do not need to prepare a Terraform runtime, and you can create and manage resources by entering parameters in the platform.
+
 ### 4.1 Cloud Deployment
+
+InfraManager is Volcengine's managed Terraform workspace. For more information, see the [InfraManager product introduction](https://docs.volcengine.com/docs/infrastructure-management/product-introduction?lang=zh).
 
 #### 4.1.1 Prepare Permissions
 
@@ -155,11 +167,13 @@ Select an Ubuntu 24.04 x86_64 image supporting cloud-init and confirm instance a
 
 #### 4.1.2 Select the Template
 
-Select this solution's Terraform template in Volcengine InfraManager, or import the project code to create a resource stack.
+Open the [InfraManager console](https://console.volcengine.com/iac), go to **Template Management > Public Templates**, and search for “一键部署 Open WebUI 个人 AI 站点”.
 
-Use a supported Terraform version and the locked providers. Choose a new or existing network and obtain the administrator's public egress IP for the access allowlist.
+Use a supported Terraform version and the providers specified by the project. Choose a new or existing network and obtain the administrator's public egress IP for the access allowlist.
 
-#### 4.1.3 Create the Resource Stack
+#### 4.1.3 Create a Stack
+
+Select the template and click **Create Stack**. Enter the stack information and template parameters for your requirements. Create and review the execution plan, then click **Deploy** after confirming the changes are as expected.
 
 Set the following inputs for the target region and deployment requirements. Defaults are defined in `variables.tf`.
 
@@ -177,10 +191,9 @@ Set the following inputs for the target region and deployment requirements. Defa
 | `vpc_cidr` | New VPC CIDR | `192.168.0.0/16` |
 | `subnet_cidr` | New subnet CIDR | `192.168.1.0/24` |
 | `network_destroy_wait_seconds` | Non-negative integer cleanup delay after ECS deletion | `120` |
-| `enable_ssh` | Open the SSH port | `false` |
-| `ssh_access_cidrs` | SSH allowlist | `[]` |
-| `ecs_login_method` | `key_pair` or `password` | `key_pair` |
-| `ecs_password` | Initial root password; keep empty in published files and fill locally before deployment | `null` (sensitive) |
+| `ssh_access_cidrs` | Additional SSH sources; code always enables SSH and allows the ECS Terminal private source `100.64.0.0/10` | `[]` |
+| `ecs_login_method` | `key_pair` or `password` | `password` |
+| `ecs_password` | Initial root password; required and nonempty in password mode, separate from the website password | `null` (sensitive) |
 | `key_pair_name` | Existing ECS key pair in the target region | `null` |
 | `instance_type` | ECS instance type | `ecs.g4i.large` |
 | `instance_charge_type` | `PostPaid` or subscription `PrePaid` | `PostPaid` |
@@ -193,45 +206,97 @@ Set the following inputs for the target region and deployment requirements. Defa
 | `application_port` | Open WebUI TCP port | `8080` |
 | `tags` | Additional tags | `{ Environment = "personal" }` |
 
-Subscription `Year` inputs are converted to months for the locked Provider, which accepts `Month` only. For example, `period_unit = "Year"` with `period = 3` becomes 36 months. PostPaid does not pass subscription-only fields.
+Subscription `Year` inputs are converted to months. PostPaid does not send subscription period fields.
 
-Set application and SSH allowlists before initial creation, preferably using the administrator's public IP with a `/32` mask. Do not open the application to all public addresses before registering the first administrator.
+SSH always enables TCP 22 and allows the console source `100.64.0.0/10`. Add local SSH sources in `ssh_access_cidrs`, or keep `[]` for console-only access. Set website sources separately in `site_access_cidrs`; it cannot be empty. All IPv4 access requires `["0.0.0.0/0"]`; keep access restricted until the administrator is initialized.
 
-For password login, fill `ecs_password` in the local `terraform.tfvars` before deployment and keep it empty in the public template. Passwords enter Terraform plans and state; restrict access to the populated file, plans, and state, and do not commit actual passwords. Configure model API keys after application deployment.
+Password login requires `ecs_password`. Key-pair login requires an existing `key_pair_name` with the password set to `null`. For platform deployments, enter these on the parameter page; the platform injects cloud AK/SK. ECS passwords enter plans and state. Configure model API keys only after application deployment.
 
-#### 4.1.4 Verify Deployment
+#### 4.1.4 Verify the Deployment
 
-Wait for the stack operation to finish, read `site_url`, and check from a machine inside the allowlist:
+Confirm that the deployment status is successful on the stack details page, then review the template outputs:
+
+| Output | Purpose |
+|---|---|
+| `site_url` | Browser URL and public health-check address |
+| `public_ip` | ECS public IPv4 for SSH and domain resolution |
+| `instance_id` | Locate the ECS instance to inspect |
+| `vpc_id` | Check the instance's VPC |
+| `subnet_id` | Check the instance's subnet |
+| `security_group_id` | Check application-port and SSH access rules |
+| `ark_setup` | Example Ark Base URL and setup hint, without an API key |
+
+In **ECS → Instances**, locate `instance_id` and confirm it is running, with the public IP, VPC, subnet, and security group shown in the outputs. A new-network stack contains 5 entries and a reused-network stack contains 3, including 1 wait resource.
+
+After the stack succeeds, Open WebUI installs automatically on ECS. Check it as follows:
+
+1. **View installation progress.** Open **Cloud Assistant → Execute Command** from the instance details and run as root:
 
 ```bash
-./scripts/verify.sh 'http://ECS_PUBLIC_IP:8080'
+sudo cloud-init status --long
+sudo tail -n 50 /var/log/open-webui-bootstrap.log
 ```
 
-Replace the public IP and port. The script checks `/health` and verifies that unauthenticated chat API access returns `401` or `403`. Application installation continues after ECS creation. Once health checks pass, configure a model and verify a conversation as described in 4.3.
+`running` or `Installing collected packages` means installation is still in progress; check again later. A missing service may be normal at this stage. Do not rerun the installation script. To follow logs in ECS Terminal or SSH, use this command; `Ctrl+C` only stops viewing:
+
+```bash
+sudo tail -f /var/log/open-webui-bootstrap.log
+```
+
+2. **Confirm application readiness.** After installation, run on ECS:
+
+```bash
+sudo systemctl status open-webui --no-pager
+curl -i --connect-timeout 3 --max-time 10 http://127.0.0.1:8080/health
+```
+
+Expect the service to be `active (running)` and health to return `HTTP 200` with `{"status":true}`. Replace `8080` if you use a custom port. If cloud-init is `error` or the service is `failed`, inspect the end of the installation log and the service log:
+
+```bash
+sudo journalctl -u open-webui -n 50 --no-pager
+```
+
+3. **Open the website and connect Ark.** Access `site_url` from a network allowed by `site_access_cidrs`, then activate a model and configure the website connection in Section 4.3. If local health works but public access fails, first check the actual access egress against the allowlist, then the application port and EIP attachment.
 
 ### 4.2 Local Deployment
 
+You can also download and run the template locally by following the steps below.
+
 #### 4.2.1 Prepare the Environment
 
-Install a supported Terraform version, enter the project directory in a Bash terminal, and prepare cloud credentials and `terraform.tfvars`. Configure the Volcengine Access Key and Secret Key through environment variables:
+**Base environment**:
+
+Install Terraform `>= 1.5.7`, download the complete template, and enter its root directory in a Bash terminal. The terminal must reach provider installation sources. ECS must reach Ubuntu package sources, `mirrors.ivolces.com`, and the target model API. See Section 3.2 for provider versions.
+
+**Services and quotas**:
+
+Confirm ECS, VPC, and EIP services are available in the Volcengine console. Prepare execution permissions, quotas, an Ubuntu image, and available instance capacity as described in Section 4.1.1. When reusing networking, check the VPC, subnet, and zone. For key-pair login, create or select a key pair in **ECS → Key Pairs** first. For Ark, activate the exact model and prepare an API key as described in Section 4.3.1.
+
+**Credential injection** (environment variables are recommended; do not store credentials in code or `tfvars`):
 
 ```bash
-read -rsp 'Volcengine Access Key: ' VOLCENGINE_ACCESS_KEY
-printf '\n'
-read -rsp 'Volcengine Secret Key: ' VOLCENGINE_SECRET_KEY
-printf '\n'
-export VOLCENGINE_ACCESS_KEY VOLCENGINE_SECRET_KEY
+export VOLCENGINE_ACCESS_KEY="your_access_key"
+export VOLCENGINE_SECRET_KEY="your_secret_key"
+export VOLCENGINE_REGION="cn-beijing"
 ```
 
-Run subsequent Terraform commands in the same terminal. Keep cloud credentials and model API keys out of `.tf` and `.tfvars`, and do not commit populated ECS passwords.
+Replace the cloud credential placeholders and run subsequent Terraform commands in the same terminal. The provider explicitly uses the `region` input, so the deployment region is determined by `region` in `terraform.tfvars`; changing only `VOLCENGINE_REGION` is insufficient.
 
-Edit the supplied `terraform.tfvars` directly, setting region, zone, image, access CIDRs, instance type, and disk type. The image ID and application allowlist are empty by default. Fill in the actual image ID and administrator public `/32` before deployment; otherwise Plan is blocked. SSH is disabled by default. All scenarios update existing values in this same file; avoid duplicate variable definitions.
+**Sensitive business variables**: `ecs_password` is the initial ECS root password. The parameter file includes `ecs_password = null`; replace it with the actual password for local password login, or enter the password on the platform parameter page. `null` means it has not been supplied and blocks Plan in password mode. Do not publish the file after adding a real password. `sensitive` masks terminal output, but the password still enters plans and state.
 
-The supplied `terraform.tfvars` selects password login and includes `ecs_password = ""`. Fill the initial root password before running Terraform as described in the password scenario in 4.2.2.
+**Key parameters**:
 
-Run `terraform init` for initial deployment or provider changes. Ensure the terminal can reach the required provider installation sources.
+See Section 4.1.3 for variable defaults. The `terraform.tfvars` example selects a new network and password login. Before deployment, replace the image placeholder, website sources, and password, and check the region, zone, and specifications. Update existing parameters in the file for each scenario, avoiding duplicate definitions.
 
-#### 4.2.2 Deployment Scenarios
+#### 4.2.2 Scenario-based Deployment Examples
+
+Initialize and validate:
+
+```bash
+terraform init
+terraform fmt -check -recursive
+terraform validate
+```
 
 **Scenario one: create a network and use key-pair login.**
 
@@ -242,34 +307,25 @@ create_vpc       = true
 ecs_login_method = "key_pair"
 ecs_password     = null
 key_pair_name    = "YOUR_EXISTING_KEY_PAIR"
-enable_ssh       = true
 
 # Documentation address: replace with the administrator's real public egress IP.
 site_access_cidrs = ["203.0.113.10/32"]
 ssh_access_cidrs  = ["203.0.113.10/32"]
 ```
 
-The key pair must exist in the target region; keep its private key locally. Clear the password environment variable:
-
-```bash
-unset TF_VAR_ecs_password
-```
+The key pair must exist in the target region; keep its private key locally and leave `ecs_password` as `null`.
 
 **Scenario two: use password login.**
 
-Set `ecs_login_method = "password"`. For SSH, also set `enable_ssh = true` and restricted `ssh_access_cidrs`. The module sends only the password; an existing `key_pair_name` is not sent in password mode.
+This is the parameter file's default scenario. Enter these values in `terraform.tfvars`:
 
-Fill `ecs_password` in the local `terraform.tfvars`. Passwords must contain 8–30 allowed ASCII characters, at least three of uppercase, lowercase, digits, and special characters, and must not start with `/` or `$6$`. See `variables.tf` for allowed characters. Empty passwords block Plan; published files must retain the empty placeholder.
-
-To use an environment variable instead, first remove the `ecs_password` assignment from `terraform.tfvars`, then read the password. File assignments, including empty strings, override environment variables:
-
-```bash
-read -rsp 'ECS root password: ' TF_VAR_ecs_password
-printf '\n'
-export TF_VAR_ecs_password
+```hcl
+ecs_login_method = "password"
+ecs_password     = "<YOUR_ECS_PASSWORD>"
+key_pair_name    = null
 ```
 
-Supply the same password for subsequent Plan/Apply operations in password mode. `sensitive` masks terminal output but does not remove passwords from populated tfvars, saved plans, or state. When using environment variables, run `unset TF_VAR_ecs_password` after the operation. ECS credentials and Open WebUI administrator accounts are separate.
+Replace the placeholder with a real password: 8–30 allowed ASCII characters, at least three of uppercase, lowercase, digits, and special characters, and no leading `/` or `$6$`. See `variables.tf` for allowed characters. Keep the same password for later Plan and Destroy commands. The ECS password is separate from the website account password.
 
 **Scenario three: reuse an existing network.**
 
@@ -281,174 +337,123 @@ existing_vpc_id    = "vpc-xxxxxxxx"
 existing_subnet_id = "subnet-xxxxxxxx"
 ```
 
-Replace the IDs with a matching VPC/subnet in the target region and zone that supports internet access. The initial plan should contain 3 resources. Remove the existing IDs or set them to `null` when switching back to a new network.
+Replace the IDs with a matching VPC/subnet in the target region and zone that supports internet access. The initial plan should contain 3 resources. Remove the existing IDs or set them to `null` when switching back to a new network. Switching `create_vpc` in an existing deployment changes managed networking and may replace ECS; back up data and review the plan first.
 
 **Run deployment:**
 
-Review inputs and prepare the selected login credential, then run:
+All three scenarios use the following commands. After initialization, input review, and credential preparation, generate a plan:
 
 ```bash
-(
-  set -e
-  terraform init -input=false
-  terraform fmt -check -recursive
-  terraform validate
-  terraform plan -input=false -out=tfplan
-)
+terraform plan -input=false -out=tfplan
 ```
 
 Review planned resources, access CIDRs, and replacements, then execute the saved plan. Applying a saved plan does not prompt for approval again:
 
 ```bash
-(
-  set -e
-  terraform apply -input=false tfplan
-  terraform output -raw site_url
-)
+terraform apply -input=false tfplan
+terraform output -raw site_url
 ```
 
-For reviewed deployment inputs and automatic confirmation, use:
-
-```bash
-(
-  set -e
-  terraform init -input=false
-  terraform apply -input=false -auto-approve
-  terraform output -raw site_url
-)
-```
-
-Do not upload state, saved plans, or unredacted JSON. When SSH is enabled, use the command corresponding to your login mode:
+A new network initially creates 5 resources; a reused network creates 3. Both password and key-pair modes create only 1 ECS instance. Saved plans contain sensitive data; do not upload state, plans, or unredacted JSON. Choose the corresponding command on your local computer:
 
 ```bash
 ssh -i /path/to/private-key root@ECS_PUBLIC_IP
 ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no root@ECS_PUBLIC_IP
 ```
 
-Replace the private-key path and public IP. `enable_ssh = false` closes security-group SSH ingress; Cloud Assistant remains available.
+Replace the private-key path and public IP, and confirm your public egress IP is in `ssh_access_cidrs`. You can also run inspection commands through Cloud Assistant.
 
-#### 4.2.3 Expected Results
+#### 4.2.3 Expected Deployment Results
 
-| Output | Description |
-|---|---|
-| `site_url` | Open WebUI HTTP URL, normally `http://PUBLIC_IP:8080` |
-| `public_ip` | ECS public IPv4 |
-| `instance_id` | ECS instance ID |
-| `vpc_id` | Created or reused VPC ID |
-| `subnet_id` | Created or reused subnet ID |
-| `security_group_id` | Security group created by this solution |
-| `ark_setup` | Ark connection setup hint without sensitive information |
+A new network creates 5 resources and a reused network creates 3; see Section 3.1 for their composition. View outputs with:
+
+```bash
+terraform output
+```
+
+See Section 4.1.4 for output meanings. `site_url` defaults to `http://ECS_PUBLIC_IP:8080`, where `ECS_PUBLIC_IP` is the actual public IP.
 
 `ark_setup` constructs an example URL from the ECS region. Use the actual Ark model service region, which need not match ECS. No model API key is returned.
 
 Online installation continues after instance creation and depends on network and package resolution. Register the administrator and configure an API connection after opening the site; deployment does not automatically supply usable models.
 
-#### 4.2.4 Verify After Deployment
+#### 4.2.4 Post-deployment Verification
 
-Run static checks and public application checks:
-
-```bash
-./scripts/check.sh
-./scripts/verify.sh
-```
-
-A minimal check from the actual access machine uses bounded timeouts:
+View outputs and check public health from the local deployment directory:
 
 ```bash
+terraform output
 SITE_URL="$(terraform output -raw site_url)"
 curl -i --connect-timeout 3 --max-time 10 "$SITE_URL/health"
 ```
 
-Expect `HTTP 200` and `{"status":true}`. A localhost health check does not prove public access, login, or a successful model conversation.
+Expect `HTTP 200` with `{"status":true}`; the local access egress must be in `site_access_cidrs`. If the application is not ready, inspect installation progress on ECS as described in Section 4.1.4. Once ready, open `site_url` and connect Ark using Section 4.3.
 
-Follow the lifecycle sequence: create → two unchanged plans → apply an in-place modification → business regression → two more unchanged plans. Check each plan with:
+For automated health and anonymous-access checks, run from the local root:
 
 ```bash
-terraform plan -input=false -detailed-exitcode
+bash scripts/verify.sh "$SITE_URL"
 ```
 
-Exit code `0` means no changes, `2` means changes, and `1` means error. A security-group allowlist change can verify in-place updates. With the locked Provider, changing the ECS-nested EIP bandwidth may replace ECS; do not treat bandwidth changes as supported in-place updates. Review replacements and back up data first.
-
-After basic checks, verify administrator login, model chat, and the selected ECS login method. For reboot recovery, save data and follow the checks in 4.4.
+The script requires Bash, curl, and seq, performs read-only checks, and takes up to about 20 minutes. Success exits `0`, failure exits nonzero, and `Ctrl+C` stops it.
 
 #### 4.2.5 Destroy Resources
 
 Back up required data outside ECS before destruction. The system volume is deleted with the instance; Terraform cannot reconstruct Open WebUI accounts, model settings, or chat history.
 
-After completing backups, destroy resources with:
+After completing backups, review the destruction plan and then destroy resources from this deployment's project directory and workspace:
 
 ```bash
-(
-  set -e
-  terraform destroy -input=false -auto-approve
-)
+terraform plan -destroy
+terraform destroy
 ```
 
-Remove `-auto-approve` for manual confirmation. In password mode, first supply the original password as in 4.2.2. For cloud deployments, destroy through the resource stack.
+Enter `yes` after confirming the deletion inventory. In password mode, first supply the original password as in Section 4.2.1. For cloud deployments, destroy through the stack details page; do not use local state to operate the cloud stack.
 
 If a subnet or security group remains occupied by a reclaiming ENI, confirm detachment before retrying destruction. Check Terraform state and the cloud console to confirm resources created by this solution have been released. Reused external networks should remain.
 
-### 4.3 API Connections and Multiple Users
+### 4.3 Activate Ark and Configure the Website
 
-1. Open `site_url` from an allowed address, register the first account, and confirm its administrator role.
-2. Confirm open registration is disabled in administration settings; disable it immediately if still enabled.
-3. Open **Admin Panel → Settings → Connections**, add an **OpenAI-compatible connection**, and enter the model service Base URL and API key.
-4. Disable or delete unused or unreachable connections. If unused, remove or disable the default `https://api.openai.com/v1` connection to avoid timeout delays during model-list refreshes.
-5. Fetch the model list. If the provider does not expose compatible `/models`, enter its required model IDs manually using the installed Open WebUI version's interface.
-6. Save and reopen connection settings to verify enabled connections. Select a model, complete a real conversation, and confirm the request and usage on the model service side.
+Once the application is ready, activate a model and create an API key in Ark, then configure the connection in the Open WebUI Admin Panel.
 
-Example connection values follow. Model IDs must match models or endpoints enabled for your account.
+#### 4.3.1 Activate the Service in Ark
 
-| Model service | Example OpenAI-compatible Base URL | Notes |
-|---|---|---|
-| Volcengine Ark | `https://ark.cn-beijing.volces.com/api/v3` | Use the actual model service region and enabled model / endpoint ID |
-| DeepSeek | `https://api.deepseek.com/v1` | Use that service's API key and supported model ID |
-| Other compatible services | Provider-supplied compatible Base URL | Check authentication, model discovery, streaming, and network access |
+1. Sign in to the [Volcengine Ark console](https://console.volcengine.com/ark) and select **North China 2 (Beijing)**. This guide uses the Beijing Ark URL; ECS may run in another region.
 
-Follow the model service's official documentation and confirm compatibility with the installed Open WebUI version.
+2. Open **Model Square**, search for DeepSeek, open the target model, activate it as prompted, and copy the actual **Model ID**. For an inference endpoint, copy its ID from **Online Inference → Inference Endpoints**.
 
-**Ark connection check:** in **Admin Panel → Settings → Connections**, disable or delete the default `https://api.openai.com/v1` connection and keep only Ark enabled. Enter the Ark Base URL, API key, and model ID; save and reopen settings to confirm. Refresh the model list, complete a streamed conversation, and check for default OpenAI connection errors in the logs. Disabling unused connections avoids waiting for unreachable endpoints during model discovery and chat.
+3. Open [API Key Management](https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey?apikey=%7B%7D), create a key, confirm that its project and resource permissions cover the target model, and copy it. If the key has an IP allowlist, allow the public egress used by ECS to call Ark.
 
-Create additional ordinary users manually in **Admin Panel → Users** instead of reopening public registration. Configure available models and permissions as needed, then verify login, model selection, and chat using an ordinary account. Users can switch between configured models in chat; upstream API quotas and costs remain the site administrator's responsibility.
+Activate the model separately; an API key's “all resources” permission does not replace activation.
 
-The Ollama interface is disabled by default. Other Open WebUI backends require separately provisioned, reachable services and application configuration; this Terraform project does not create them. Application API authentication and paths depend on the installed version.
+#### 4.3.2 Configure the Server Connection in Open WebUI
 
-### 4.4 Data Backup and Operational Checks
+1. Open `site_url` and register the first account as administrator, using a website email and password. The website password is separate from the ECS password.
 
-Use Cloud Assistant or restricted SSH to inspect ECS:
+2. Open **Admin Panel → Settings → General**, disable **Enable New Sign Ups**, and save.
 
-```bash
-sudo systemctl status open-webui --no-pager -l
-sudo journalctl -u open-webui -n 100 --no-pager
-sudo tail -n 200 /var/log/open-webui-bootstrap.log
-curl -i --connect-timeout 3 --max-time 10 http://127.0.0.1:8080/health
-```
+3. Open **Admin Panel → Settings → Connections**, add an **OpenAI-compatible connection**, and enter:
 
-Adjust the port if customized. If localhost is healthy but public access fails, check the security-group allowlist and actual egress IP. For slow model lists or chats, inspect enabled connections and upstream connectivity alongside service logs. An accepted chat request does not prove a model response; check the completed response and provider-side request records.
+| Setting | Value |
+|---|---|
+| Base URL | `https://ark.cn-beijing.volces.com/api/v3` |
+| API Key | The key created in Ark above |
+| Model IDs | Activated Model ID or endpoint ID, such as `deepseek-v4-1-flash-261017`, depending on your account's activation |
 
-**Consistent backup:** briefly stop the service, archive data and configuration to a root-readable file, then start the service:
+4. Enable and save the connection, and disable the unused default `https://api.openai.com/v1` connection. Return to chat, refresh the model list, select the target model, and send a message to confirm a reply. If the model is missing, enter its exact ID in the connection's **Model IDs** field.
 
-```bash
-(
-  set -e
-  sudo systemctl stop open-webui
-  trap 'sudo systemctl start open-webui' EXIT
-  backup_file="/var/tmp/open-webui-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
-  sudo install -m 0600 /dev/null "$backup_file"
-  sudo tar -czf "$backup_file" -C / var/lib/open-webui etc/open-webui
-  printf 'Backup file: %s\n' "$backup_file"
-)
-```
+Enter the API key only in administrator server-side connection settings, never in Terraform parameters or browser-side personal connections. For another Ark region, use the Base URL matching the model service region. Button names depend on the installed version.
 
-Backups may contain user data, model API keys, and application secrets. Transfer them securely outside ECS, restrict access, and record the Open WebUI version. A backup stored only on the system volume cannot survive instance destruction. This solution does not create backup storage automatically.
+If the response says `has not activated the model`, activate that exact model in Ark or use an activated ID; ECS does not need recreation.
 
-To restore, prepare a compatible Open WebUI version, stop the service, restore the original directories, check `openwebui` data ownership, configuration permissions, and port settings, then start the service. Verify administrator login, history, and a real conversation; `/health` alone is insufficient.
+### 4.4 Operational Notes
 
-systemd is configured to start on boot. To test recovery, save business records, reboot ECS, and recheck public health, login, history, and model chat. Updating the bootstrap template does not automatically rerun cloud-init on an existing ECS instance. Back up data and review an explicit instance-replacement plan before adopting new initialization behavior.
+- Accounts and chats live in `/var/lib/open-webui`, and configuration in `/etc/open-webui`. Reboots retain them, but instance destruction deletes them. Back up important data outside ECS first.
+- The template currently provides HTTP only; public production use requires a certificate, reverse proxy, and restricted TCP 443.
 
 ## 5. Summary
 
-This solution uses Volcengine ECS and Terraform to deploy a personal Open WebUI AI site with model API connections, user management, and a unified chat interface. Start with one CPU ECS and configure HTTPS, retrieval, high availability, and automated backups as needed.
+This solution provides an Open WebUI site without a GPU. Terraform manages infrastructure, and administrators configure models and users. Complete installation checks, model integration, and login verification before use; public use also requires HTTPS.
 
 Related documentation:
 

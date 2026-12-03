@@ -20,8 +20,9 @@ locals {
     }
   ]
 
-  ssh_ingress_permissions = var.enable_ssh ? [
-    for index, cidr in var.ssh_access_cidrs : {
+  # 固定开启 SSH，放行控制台私网来源，再合并用户额外来源并去重。
+  ssh_ingress_permissions = [
+    for index, cidr in distinct(concat(["100.64.0.0/10"], var.ssh_access_cidrs)) : {
       cidr_ip         = cidr
       description     = "Restricted SSH access"
       policy          = "accept"
@@ -32,7 +33,7 @@ locals {
       protocol        = "tcp"
       source_group_id = ""
     }
-  ] : []
+  ]
 }
 
 resource "volcenginecc_vpc_vpc" "main" {

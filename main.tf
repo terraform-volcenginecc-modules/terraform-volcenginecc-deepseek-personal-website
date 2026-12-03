@@ -11,7 +11,6 @@ module "network" {
   subnet_cidr        = var.subnet_cidr
   application_port   = var.application_port
   site_access_cidrs  = var.site_access_cidrs
-  enable_ssh         = var.enable_ssh
   ssh_access_cidrs   = var.ssh_access_cidrs
   common_tags        = local.common_tags
 }
@@ -27,13 +26,8 @@ resource "time_sleep" "wait_for_network_cleanup" {
   # Check related inputs here so invalid combinations fail the plan, not warn.
   lifecycle {
     precondition {
-      condition     = !var.enable_ssh || length(var.ssh_access_cidrs) > 0
-      error_message = "ssh_access_cidrs must contain 1-20 valid IPv4 CIDRs when enable_ssh is true."
-    }
-
-    precondition {
-      condition     = !var.enable_ssh || var.ecs_login_method != "key_pair" || var.key_pair_name != null
-      error_message = "key_pair_name must be set when SSH is enabled with ecs_login_method = key_pair."
+      condition     = var.ecs_login_method != "key_pair" || var.key_pair_name != null
+      error_message = "密钥登录模式必须填写 key_pair_name。"
     }
 
     precondition {
