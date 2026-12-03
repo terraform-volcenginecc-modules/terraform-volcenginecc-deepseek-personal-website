@@ -1,6 +1,6 @@
 # Deploy a Personal AI Site with Open WebUI
 
-This Terraform solution deploys an Open WebUI chat website on Volcengine ECS for individuals or small teams. Administrators can connect Ark or other OpenAI-compatible model services. Inference runs remotely, so ECS needs no GPU.
+This template deploys an Open WebUI chat site on Volcengine for users who want a unified AI chat interface for themselves or a small team. It uses Terraform to create the required cloud resources and automatically install the site, with support for creating a new network or reusing an existing one. Once the site is ready, administrators can centrally configure connections to DeepSeek on Volcengine Ark or other model services compatible with the OpenAI API. Users can then switch models, start conversations, and view chat history in a single web interface without configuring their own connections.
 
 ## 1. Business Background
 
@@ -65,17 +65,7 @@ Costs include ECS, its system volume, EIP, and model calls; consult platform pri
 
 An initial new-network plan contains **5 resources** (4 cloud resources and 1 wait resource); an existing-network plan contains **3 resources** (2 cloud resources and 1 wait resource). EIP, system volume, and primary ENI are nested within the ECS resource and do not add separate Terraform resources. Existing VPCs and subnets are referenced, never adopted or deleted. This project has no data sources.
 
-```mermaid
-flowchart LR
-    VPC["VPC"]:::main --> Subnet["Subnet"]:::main --> SG["Security group"]:::main
-    SG --> Wait["time_sleep<br/>No creation delay<br/>Default destroy delay: 120 seconds"]:::note --> ECS["ECS + EIP + system volume"]:::main
-
-    classDef main fill:#EAF4FF,stroke:#5B8FF9,stroke-width:1px,color:#1F2937
-    classDef note fill:#FFFDE7,stroke:#FBC02D,stroke-width:1px,color:#1F2937
-    linkStyle default stroke:#6B7280,stroke-width:1.5px,color:#1F2937
-```
-
-Creation follows the diagram using Terraform's default concurrency. Destruction removes ECS first, waits 120 seconds by default for ENI release, then removes the security group and network. If resources remain occupied, inspect cloud status before continuing destruction.
+For a new network, Terraform creates the VPC, subnet, security group, and ECS in sequence using default concurrency. `time_sleep` sits between the security group and ECS with no creation delay. Destruction removes ECS first, waits 120 seconds by default for ENI release, then removes the security group, subnet, and VPC. Reused existing networks are retained.
 
 Open WebUI accounts, model connections, and model service resources are not managed by Terraform.
 
@@ -107,7 +97,6 @@ Open WebUI accounts, model connections, and model service resources are not mana
 ├── versions.tf
 ├── locals.tf
 ├── terraform.tfvars
-├── ECS检查.sh
 └── scripts/
     ├── check.sh
     └── verify.sh
@@ -115,7 +104,7 @@ Open WebUI accounts, model connections, and model service resources are not mana
 
 `modules/network` manages networking and security groups; `modules/open_webui` manages ECS and first-boot installation. The root module passes inputs and controls dependencies. Enter parameters in `terraform.tfvars`. Initialization generates `.terraform.lock.hcl`. The platform manages cloud stack state; local production deployments should use encrypted remote state isolated by environment.
 
-`scripts/check.sh` checks Terraform formatting, dependencies, and configuration and runs initialization. `scripts/verify.sh` checks public health and anonymous access. `ECS检查.sh` is a read-only status helper for execution on ECS; the deployment instructions below also provide commands you can copy directly.
+`scripts/check.sh` checks Terraform formatting, dependencies, and configuration and runs initialization. `scripts/verify.sh` checks public health and anonymous access. See Section 4.1.4 for commands to inspect installation progress and service status on ECS.
 
 Terraform `>= 1.5.7` is required. Providers are pinned to `volcengine/volcenginecc = 0.0.77` and `hashicorp/time = 0.14.2`. Cross-variable constraints use `lifecycle.precondition` rules compatible with Terraform 1.5.7.
 

@@ -1,6 +1,6 @@
 # 一键部署 Open WebUI 个人 AI 站点
 
-本方案使用 Terraform 在火山引擎 ECS 上部署 Open WebUI 聊天网站，适合个人或小团队使用。管理员可接入火山方舟等 OpenAI 兼容模型服务；模型在远端推理，ECS 无需 GPU。
+本模板用于在火山引擎上搭建 Open WebUI 聊天站，适合想为自己或小团队提供统一 AI 聊天入口的用户。模板通过 Terraform 创建所需云资源并自动安装站点，支持新建或复用已有网络。站点就绪后，管理员可统一接入火山方舟上的 DeepSeek 或其他兼容 OpenAI API 的模型服务，使用者无需分别配置连接，即可在同一个网页中切换模型、发起对话和查看历史会话。
 
 ## 1. 业务背景
 
@@ -65,17 +65,7 @@ flowchart LR
 
 新建网络的初始 Plan 包含 **5 项资源**（4 项云资源、1 项等待资源）；复用网络包含 **3 项资源**（2 项云资源、1 项等待资源）。EIP、系统盘和主网卡由 ECS 资源内嵌管理，不单独增加 Terraform 资源数量。已有 VPC 和子网只被引用，不会被本方案接管或删除。本工程没有 Data Source。
 
-```mermaid
-flowchart LR
-    VPC["VPC"]:::main --> Subnet["子网"]:::main --> SG["安全组"]:::main
-    SG --> Wait["time_sleep<br/>创建不等待<br/>销毁默认等待 120 秒"]:::note --> ECS["ECS + EIP + 系统盘"]:::main
-
-    classDef main fill:#EAF4FF,stroke:#5B8FF9,stroke-width:1px,color:#1F2937
-    classDef note fill:#FFFDE7,stroke:#FBC02D,stroke-width:1px,color:#1F2937
-    linkStyle default stroke:#6B7280,stroke-width:1.5px,color:#1F2937
-```
-
-创建顺序如上图，使用 Terraform 默认并发度。销毁时先删除 ECS，默认等待 120 秒供网卡释放，再删除安全组和网络；若仍有占用，核查云侧状态后继续销毁。
+新建网络时，依次创建 VPC、子网、安全组和 ECS，使用 Terraform 默认并发度；`time_sleep` 位于安全组与 ECS 之间，创建时不等待。销毁时先删除 ECS，默认等待 120 秒供网卡释放，再删除安全组、子网和 VPC；复用的已有网络保留。
 
 Open WebUI 账号、模型连接与模型服务资源不由 Terraform 管理。
 
@@ -107,7 +97,6 @@ Open WebUI 账号、模型连接与模型服务资源不由 Terraform 管理。
 ├── versions.tf
 ├── locals.tf
 ├── terraform.tfvars
-├── ECS检查.sh
 └── scripts/
     ├── check.sh
     └── verify.sh
@@ -115,7 +104,7 @@ Open WebUI 账号、模型连接与模型服务资源不由 Terraform 管理。
 
 `modules/network` 管理网络与安全组，`modules/open_webui` 管理 ECS 和首启安装；根模块传递参数并控制依赖。`terraform.tfvars` 为参数入口。首次初始化生成 `.terraform.lock.hcl`；云上 State 由平台管理，本地生产部署建议使用加密、按环境隔离的远端 State。
 
-`scripts/check.sh` 用于 Terraform 格式、依赖和配置静态检查，会执行初始化；`scripts/verify.sh` 用于公网健康与匿名访问检查。`ECS检查.sh` 是在 ECS 上运行的只读状态检查工具，以下部署验证也提供可直接复制的命令。
+`scripts/check.sh` 用于 Terraform 格式、依赖和配置静态检查，会执行初始化；`scripts/verify.sh` 用于公网健康与匿名访问检查。ECS 安装进度和服务状态的检查命令见第 4.1.4 节。
 
 要求 Terraform `>= 1.5.7`；Provider 固定为 `volcengine/volcenginecc = 0.0.77` 和 `hashicorp/time = 0.14.2`。跨变量关联约束通过 `lifecycle.precondition` 校验，兼容 Terraform 1.5.7。
 
